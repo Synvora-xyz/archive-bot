@@ -1,0 +1,23 @@
+# Run with: docker compose up -d   (settings in .env, see .env.example)
+services:
+  archive:
+    image: ghcr.io/synvora-xyz/archive-bot:latest
+    # Or build it yourself from this folder:
+    # build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ARCHIVE_DIR: /data
+    volumes:
+      # A Docker volume. For a host folder instead (e.g. ./data:/data), give
+      # it to the container's user first: sudo chown -R 65532:65532 ./data
+      - archive-data:/data
+    # Nothing to expose: the bot only connects out to Synvora.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  archive-data:
