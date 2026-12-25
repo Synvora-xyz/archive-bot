@@ -43,6 +43,12 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<()> {
     let config = Arc::new(config::Config::from_env()?);
+    if config.sends_token_in_clear() {
+        tracing::warn!(
+            instance = %config.origin,
+            "SYNVORA_URL is http: the bot token and the files travel unencrypted. Use https."
+        );
+    }
     let store = Arc::new(store::Store::open(&config.dir)?);
     let api = api::Api::new(config.clone())?;
     let me = api

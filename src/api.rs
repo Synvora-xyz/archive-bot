@@ -148,6 +148,9 @@ pub enum SentBack {
     Mismatch,
 }
 
+/// How long one file may take, either way.
+const TRANSFER_LIMIT: Duration = Duration::from_secs(60 * 30);
+
 #[derive(Clone)]
 pub struct Api {
     http: reqwest::Client,
@@ -176,10 +179,20 @@ impl Api {
 
     /// Send, waiting and retrying on rate limits and server hiccups.
     async fn send(&self, build: impl Fn() -> RequestBuilder) -> Result<Response> {
+        self.send_within(Duration::from_secs(60), build).await
+    }
+
+    /// [`Self::send`] with its own time limit, which covers reading the
+    /// answer's body too.
+    async fn send_within(
+        &self,
+        limit: Duration,
+        build: impl Fn() -> RequestBuilder,
+    ) -> Result<Response> {
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let result = build().timeout(Duration::from_secs(60)).send().await;
+            let result = build().timeout(limit).send().await;
             let retry_in = match &result {
                 Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
                     Some(retry_after(response).unwrap_or(Duration::from_secs(5)))
@@ -248,10 +261,7 @@ impl Api {
             bail!("file URL is not on this Synvora instance: {raw_url}");
         };
         let response = self
-            .send(|| {
-                self.auth(self.http.get(url.clone()))
-                    .timeout(Duration::from_secs(60 * 30))
-            })
+            .send_within(TRANSFER_LIMIT, || self.auth(self.http.get(url.clone())))
             .await?;
         match response.status() {
             StatusCode::GONE => return Ok(Fetched::Gone),
@@ -338,7 +348,7 @@ impl Api {
             .auth(self.http.put(url))
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header(reqwest::header::CONTENT_LENGTH, len)
-            .timeout(Duration::from_secs(60 * 30))
+            .timeout(TRANSFER_LIMIT)
             .body(body)
             .send()
             .await?;

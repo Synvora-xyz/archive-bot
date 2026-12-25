@@ -164,9 +164,15 @@ async fn session(
 
     let mut heartbeat = tokio::time::interval(interval);
     heartbeat.tick().await;
+    // The gateway answers every heartbeat. A connection that died without a
+    // word (a router restarted, the machine slept) only shows as silence.
+    let mut last_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = heartbeat.tick() => {
+                if last_frame.elapsed() > interval * 2 + Duration::from_secs(5) {
+                    bail!("the gateway stopped answering");
+                }
                 sink.send(Frame::Text(json!({ "op": OP_HEARTBEAT }).to_string())).await?;
             }
             command = commands.recv() => {
@@ -185,6 +191,7 @@ async fn session(
                     Some(frame) => frame?,
                     None => bail!("gateway closed the connection"),
                 };
+                last_frame = tokio::time::Instant::now();
                 let text = match frame {
                     Frame::Text(text) => text,
                     Frame::Ping(payload) => {

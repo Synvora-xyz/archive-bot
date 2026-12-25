@@ -91,6 +91,16 @@ impl Config {
         self.servers.is_empty() || self.servers.contains(server_id)
     }
 
+    /// Whether the token leaves this machine without TLS.
+    pub fn sends_token_in_clear(&self) -> bool {
+        let plain = self.origin.scheme() == "http" || self.ws.scheme() == "ws";
+        plain
+            && !matches!(
+                self.origin.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]")
+            )
+    }
+
     /// The absolute address of a file URL from the API, only when it is on
     /// this Synvora instance: the token is never sent anywhere else.
     pub fn file_url(&self, raw: &str) -> Option<Url> {
@@ -166,6 +176,14 @@ mod tests {
         assert!(config.file_url("https://evil.example/a.bin").is_none());
         assert!(config.file_url("//evil.example/a.bin").is_none());
         assert!(config.file_url("http://synvora.xyz/a.bin").is_none());
+    }
+
+    #[test]
+    fn notices_a_token_sent_in_clear() {
+        assert!(config("http://chat.example").sends_token_in_clear());
+        assert!(!config("https://chat.example").sends_token_in_clear());
+        assert!(!config("http://localhost:3000").sends_token_in_clear());
+        assert!(!config("http://[::1]:3000").sends_token_in_clear());
     }
 
     #[test]

@@ -275,14 +275,26 @@ impl Archiver {
         let Ok(_permit) = self.transfers.acquire().await else {
             return;
         };
-        let intact = meta.sha256.eq_ignore_ascii_case(&request.sha256)
-            && meta.size as i64 == request.size
-            && self.store.verify(&id).await.unwrap_or(false);
-        if !intact {
-            tracing::warn!(attachment = %id, "The saved copy is damaged; dropping it");
-            self.store.remove(&id);
+        if !meta.sha256.eq_ignore_ascii_case(&request.sha256) || meta.size as i64 != request.size {
+            // Another file than the one we saved. Ours may be fine: stop being
+            // asked, and leave it to the next registration.
+            tracing::warn!(attachment = %id, "Asked for a file that is not the saved one");
             let _ = self.api.unregister(std::slice::from_ref(&id)).await;
             return;
+        }
+        match self.store.verify(&id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(attachment = %id, "The saved copy is damaged; dropping it");
+                self.store.remove(&id);
+                let _ = self.api.unregister(std::slice::from_ref(&id)).await;
+                return;
+            }
+            // A disk that does not answer now says nothing about the copy.
+            Err(error) => {
+                tracing::warn!(attachment = %id, %error, "Could not read a saved file; retrying on the next poll");
+                return;
+            }
         }
         match self
             .api

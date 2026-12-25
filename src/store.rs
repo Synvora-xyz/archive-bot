@@ -57,8 +57,9 @@ pub fn now_secs() -> u64 {
 }
 
 impl Store {
-    /// Open (or create) the archive and load what it holds. Files whose size
-    /// no longer matches are dropped.
+    /// Open (or create) the archive and load what it holds. Entries that are
+    /// incomplete (no data, unreadable description, another size) are dropped;
+    /// one that cannot be read right now is left out and stays on disk.
     pub fn open(dir: &Path) -> Result<Self> {
         let files = dir.join("files");
         let tmp = dir.join("tmp");
@@ -78,16 +79,23 @@ impl Store {
                 if path.extension().and_then(|e| e.to_str()) != Some("json") {
                     continue;
                 }
-                let meta = std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok());
                 let data = path.with_extension("");
+                let meta =
+                    std::fs::read(&path).map(|bytes| serde_json::from_slice::<Meta>(&bytes).ok());
+                let size = match std::fs::metadata(&data) {
+                    Ok(found) => Ok(Some(found.len())),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(error) => Err(error),
+                };
+                let (meta, size) = match (meta, size) {
+                    (Ok(meta), Ok(size)) => (meta, size),
+                    (Err(error), _) | (_, Err(error)) => {
+                        tracing::warn!(path = %path.display(), %error, "Could not read an archive entry; leaving it on disk");
+                        continue;
+                    }
+                };
                 match meta {
-                    Some(meta)
-                        if valid_id(&meta.attachment_id)
-                            && std::fs::metadata(&data).map(|m| m.len()).ok()
-                                == Some(meta.size) =>
-                    {
+                    Some(meta) if valid_id(&meta.attachment_id) && size == Some(meta.size) => {
                         entries.insert(
                             meta.attachment_id.clone(),
                             Entry {
@@ -331,6 +339,29 @@ mod tests {
             !store.verify("6").await.unwrap(),
             "changed bytes do not verify"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_what_it_cannot_read_now() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("unreadable");
+        let store = Store::open(&dir).unwrap();
+        put(&store, "5", "9", b"hello", 1);
+        put(&store, "6", "9", b"world", 1);
+        let (data, json) = (
+            store.data_path("5"),
+            store.data_path("5").with_extension("json"),
+        );
+        let orphan = store.data_path("6").with_extension("json");
+        std::fs::remove_file(store.data_path("6")).unwrap();
+        std::fs::set_permissions(&json, std::fs::Permissions::from_mode(0o000)).unwrap();
+        drop(store);
+
+        let store = Store::open(&dir).unwrap();
+        assert!(data.exists() && json.exists(), "not deleted");
+        assert!(!store.contains("6") && !orphan.exists(), "no data: dropped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
